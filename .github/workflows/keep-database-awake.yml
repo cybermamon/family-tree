@@ -1,0 +1,49 @@
+# Supabase pauses a free project after about a week with too little database activity.
+# This makes a few tiny reads twice a day so the site stays up. It uses only the public key
+# from config.js, so the database rules return no family data. A failed run means the
+# database did not answer (for example, it is paused).
+name: Keep database awake
+
+on:
+  schedule:
+    - cron: "23 4,16 * * *"
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/keep-database-awake.yml"]
+
+permissions:
+  contents: read
+  actions: write # only to keep this schedule enabled, see the last step
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read from the database
+        run: |
+          url=$(grep -oE 'https://[a-z0-9]+\.supabase\.co' config.js | head -1)
+          key=$(grep -oE 'sb_publishable_[A-Za-z0-9_-]+' config.js | head -1)
+          failed=0
+          for query in 'members?select=role' 'docs?select=id' 'research?select=prefix'; do
+            code=$(curl -sS --retry 3 --retry-all-errors --retry-delay 10 --max-time 60 \
+              -o body.json -w '%{http_code}' -H "apikey: $key" "$url/rest/v1/$query&limit=1") || true
+            echo "${query%%\?*}: HTTP $code"
+            # 42501 is Postgres itself refusing the read, so the database is awake.
+            if [ "$code" != 200 ] && ! grep -q '"42501"' body.json 2>/dev/null; then failed=1; fi
+            rm -f body.json
+          done
+          if [ "$failed" = 1 ]; then
+            echo "::error::The database did not answer. If it is paused, open the Supabase dashboard and press Restore project."
+            exit 1
+          fi
+
+      # GitHub turns off schedules in public repositories after 60 days without repository
+      # activity. Enabling the workflow again on each run is meant to prevent that.
+      - name: Keep this schedule enabled
+        if: always() && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/keep-database-awake.yml/enable"
