@@ -1511,7 +1511,11 @@ async function start(){
 const signed={};
 async function signMedia(list){
   const need=[...new Set(list.filter(v=>v&&v.asset&&!(signed[v.asset]&&signed[v.asset].exp>Date.now()+36e5)).map(v=>v.asset))];
-  if(need.length){const{data}=await sb.storage.from('media').createSignedUrls(need,7*86400);(data||[]).forEach(d=>{if(d.signedUrl)signed[d.path]={url:d.signedUrl,exp:Date.now()+7*864e5}})}
+  for(let i=0;i<need.length;i+=500){ // storage refuses more than 1,000 paths in one request
+    const part=need.slice(i,i+500);let r=await sb.storage.from('media').createSignedUrls(part,7*86400);
+    if(r.error)r=await sb.storage.from('media').createSignedUrls(part,7*86400);
+    if(r.error)console.error('Could not load photo links:',r.error.message);
+    (r.data||[]).forEach(d=>{if(d.signedUrl)signed[d.path]={url:d.signedUrl,exp:Date.now()+7*864e5}})}
   list.forEach(v=>{if(v&&v.asset&&signed[v.asset])v.url=signed[v.asset].url})}
 async function treeCall(body){const{data,error}=await sb.functions.invoke('tree',{body});
   if(error){let msg=error.message;try{const j=await error.context.json();if(j&&j.error)msg=j.error}catch(e){}
